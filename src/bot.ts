@@ -684,7 +684,7 @@ async function maybeDeleteNegativeModeratedMessage(
   messageId: number,
   recipient: TelegramUserProfile | null,
 ): Promise<void> {
-  if (recipient && ctx.config.ownerUserIds.has(recipient.id)) {
+  if (recipient && isOwnPostAuthor(recipient, chatId, ctx.config)) {
     return;
   }
 
@@ -709,6 +709,21 @@ async function maybeDeleteNegativeModeratedMessage(
       },
     );
   }
+}
+
+// Owner posts include main channel posts forwarded into the discussion chat and
+// anonymous admin posts. Deleting a forwarded channel post deletes its comments.
+function isOwnPostAuthor(
+  author: TelegramUserProfile,
+  chatId: string,
+  config: RuntimeConfig,
+): boolean {
+  return (
+    config.ownerUserIds.has(author.id) ||
+    author.id === getSenderChatAuthorId(chatId) ||
+    (author.id.startsWith(SENDER_CHAT_AUTHOR_ID_PREFIX) &&
+      normalizeTelegramUsername(author.username) === MAIN_CHANNEL_USERNAME)
+  );
 }
 
 async function maybeBanForLowVibe(
@@ -940,13 +955,19 @@ async function storeReactionModeratedMessage(
   });
 }
 
+const SENDER_CHAT_AUTHOR_ID_PREFIX = "chat:";
+
+function getSenderChatAuthorId(chatId: string): string {
+  return `${SENDER_CHAT_AUTHOR_ID_PREFIX}${chatId}`;
+}
+
 function getReactionModeratedMessageAuthor(
   message: Message,
 ): TelegramUserProfile | null {
   if (message.sender_chat) {
     const senderChat = telegramChatToProfile(message.sender_chat);
     return {
-      id: `chat:${senderChat.id}`,
+      id: getSenderChatAuthorId(senderChat.id),
       username: senderChat.username,
       firstName: null,
       lastName: null,
@@ -1253,7 +1274,7 @@ function getReactionActorId(reactionUpdate: MessageReactionUpdate): string | nul
   }
 
   if (reactionUpdate.actor_chat) {
-    return `chat:${reactionUpdate.actor_chat.id}`;
+    return getSenderChatAuthorId(String(reactionUpdate.actor_chat.id));
   }
 
   return null;

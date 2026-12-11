@@ -1696,6 +1696,40 @@ describe("community bot", () => {
     expect(telegramMethodRequests("banChatMember")).toHaveLength(0);
   });
 
+  test.each([
+    ["main channel automatic forward", linkedChannelAutomaticForwardUpdate(), 127],
+    [
+      "anonymous group admin",
+      anonymousOwnerLinkMessageUpdate({ text: "пост админа", links: [] }),
+      126,
+    ],
+  ] as const)("keeps %s posts after negative reactions", async (_, postUpdate, messageId) => {
+    const repository = new InMemoryCommunityBotRepository();
+    const bot = createCommunityBot(createTestEnv(), {
+      repository,
+      apiFetch: fetchMock.fetch,
+    });
+
+    await bot.handleUpdate(postUpdate);
+    for (let index = 0; index < 5; index += 1) {
+      await bot.handleUpdate(
+        reactionUpdate(30 + index, [], [emojiReaction("💩")], {
+          actorId: 20 + index,
+          messageId,
+        }),
+      );
+    }
+    await bot.handleUpdate(
+      reactionCountUpdate(
+        40,
+        [{ type: { type: "emoji", emoji: "👎" }, total_count: 5 }],
+        { messageId },
+      ),
+    );
+
+    expect(telegramMethodRequests("deleteMessage")).toHaveLength(0);
+  });
+
   test("applies aggregate negative reaction counts to delete and low-vibe ban", async () => {
     const repository = new InMemoryCommunityBotRepository();
     const bot = createCommunityBot(
