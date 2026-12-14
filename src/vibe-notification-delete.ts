@@ -1,79 +1,12 @@
-export const VIBE_NOTIFICATION_DELETE_DELAY_SECONDS = 5;
-export const WELCOME_MESSAGE_DELETE_DELAY_SECONDS = 15;
-
+// Existing deployments can still receive deletion jobs queued before the switch to private messages.
 export type VibeNotificationDeleteJob = {
   chatId: number | string;
   messageId: number;
 };
 
-type VibeNotificationDeleteEnv = {
-  BOT_TOKEN?: string;
-  VIBE_NOTIFICATION_DELETE_QUEUE?: Queue<VibeNotificationDeleteJob>;
-};
-
 type TelegramDeleteMessageEnv = {
   BOT_TOKEN?: string;
 };
-
-export type VibeNotificationDeleteOptions = {
-  apiFetch?: typeof fetch;
-  delayMs?: number;
-  delaySeconds?: number;
-  scheduleTask?: (task: Promise<void>) => void;
-};
-
-export async function scheduleVibeNotificationDelete(
-  env: VibeNotificationDeleteEnv,
-  job: VibeNotificationDeleteJob,
-  options: VibeNotificationDeleteOptions = {},
-): Promise<void> {
-  const delaySeconds =
-    options.delaySeconds ?? VIBE_NOTIFICATION_DELETE_DELAY_SECONDS;
-
-  if (options.scheduleTask) {
-    options.scheduleTask(
-      deleteTelegramMessageAfterDelay(
-        env,
-        job,
-        options.apiFetch ?? fetch,
-        options.delayMs ?? delaySeconds * 1000,
-      ).catch((error) => {
-        console.error("Failed to delete delayed vibe notification", {
-          chatId: job.chatId,
-          messageId: job.messageId,
-          error,
-        });
-      }),
-    );
-    return;
-  }
-
-  if (!env.VIBE_NOTIFICATION_DELETE_QUEUE) {
-    return;
-  }
-
-  try {
-    await env.VIBE_NOTIFICATION_DELETE_QUEUE.send(job, {
-      delaySeconds,
-    });
-  } catch (error) {
-    console.error("Failed to queue vibe notification delete", {
-      chatId: job.chatId,
-      messageId: job.messageId,
-      error,
-    });
-  }
-}
-
-async function deleteTelegramMessageAfterDelay(
-  env: TelegramDeleteMessageEnv,
-  job: VibeNotificationDeleteJob,
-  apiFetch: typeof fetch,
-  delayMs: number,
-): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, delayMs));
-  await deleteTelegramMessage(env, job, apiFetch);
-}
 
 export async function processVibeNotificationDeleteQueue(
   messages: readonly Message<VibeNotificationDeleteJob>[],

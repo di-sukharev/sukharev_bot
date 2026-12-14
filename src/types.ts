@@ -1,6 +1,5 @@
 import type { Chat, User } from "grammy/types";
 import type { ChannelJoinQueueJob, ChannelProfileJob } from "./channel-join-monitor";
-import type { VibeNotificationDeleteJob } from "./vibe-notification-delete";
 
 export type WorkerEnv = {
   DB: D1Database;
@@ -14,7 +13,6 @@ export type WorkerEnv = {
   LINK_ALLOWED_USERNAMES?: string;
   MONITORED_CHANNEL_IDS?: string;
   CHANNEL_OPERATOR_USER_ID?: string;
-  VIBE_NOTIFICATION_DELETE_QUEUE?: Queue<VibeNotificationDeleteJob>;
   CHANNEL_JOIN_QUEUE?: Queue<ChannelJoinQueueJob>;
   CHANNEL_PROFILE_QUEUE?: Queue<ChannelProfileJob>;
 };

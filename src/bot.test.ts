@@ -4,13 +4,11 @@ import {
 import type { ReactionTypeEmoji, Update } from "grammy/types";
 import { createCommunityBot } from "./bot";
 import {
-  createQueueMock,
   createTestEnv,
   InMemoryCommunityBotRepository,
   installTelegramFetchMock,
 } from "./__tests__/helpers";
 import { LINK_MODERATION_MESSAGE } from "./vibe";
-import type { VibeNotificationDeleteJob } from "./vibe-notification-delete";
 
 let fetchMock: ReturnType<typeof installTelegramFetchMock>;
 
@@ -23,7 +21,7 @@ afterEach(() => {
 });
 
 describe("community bot", () => {
-  test("welcomes a new chat member", async () => {
+  test("welcomes only the new member inside the group", async () => {
     const repository = new InMemoryCommunityBotRepository();
     const bot = createCommunityBot(createTestEnv(), {
       repository,
@@ -33,17 +31,12 @@ describe("community bot", () => {
     await bot.handleUpdate(chatMemberUpdate());
 
     expect(fetchMock.requests).toHaveLength(1);
-    const body = fetchMock.requests[0]?.body as {
-      chat_id?: number;
-      parse_mode?: string;
-      text?: string;
-    };
-    const text = body.text ?? "";
-    expect(body).toMatchObject({
+    expect(fetchMock.requests[0]?.body).toMatchObject({
       chat_id: -1001,
       parse_mode: "HTML",
+      ephemeral_message_parameters: { receiver_user_id: 10 },
+      disable_notification: true,
     });
-    expect(text).toContain("<blockquote expandable>");
   });
 
   test("mutes welcome messages until the configured time", async () => {
@@ -62,63 +55,6 @@ describe("community bot", () => {
 
     expect(fetchMock.requests).toHaveLength(0);
     expect(repository.users.has("10")).toBe(true);
-  });
-
-  test("queues welcome messages for deletion after fifteen seconds", async () => {
-    const repository = new InMemoryCommunityBotRepository();
-    const queueMock = createQueueMock<VibeNotificationDeleteJob>();
-    const bot = createCommunityBot(
-      createTestEnv("-1001", {
-        VIBE_NOTIFICATION_DELETE_QUEUE: queueMock.queue,
-      }),
-      {
-        repository,
-        apiFetch: fetchMock.fetch,
-      },
-    );
-
-    await bot.handleUpdate(chatMemberUpdate());
-
-    expect(queueMock.messages).toEqual([
-      {
-        message: { chatId: -1001, messageId: 1 },
-        options: { delaySeconds: 15 },
-      },
-    ]);
-  });
-
-  test("deletes welcome messages after fifteen seconds in a background task", async () => {
-    jest.useFakeTimers();
-    const repository = new InMemoryCommunityBotRepository();
-    const scheduledTasks: Array<Promise<void>> = [];
-    const bot = createCommunityBot(createTestEnv(), {
-      repository,
-      apiFetch: fetchMock.fetch,
-      notificationDelete: {
-        apiFetch: fetchMock.fetch,
-        scheduleTask: (task) => scheduledTasks.push(task),
-      },
-    });
-
-    try {
-      await bot.handleUpdate(chatMemberUpdate());
-
-      expect(scheduledTasks).toHaveLength(1);
-      expect(telegramMethodRequests("deleteMessage")).toHaveLength(0);
-
-      jest.advanceTimersByTime(14_999);
-      await Promise.resolve();
-      expect(telegramMethodRequests("deleteMessage")).toHaveLength(0);
-
-      jest.advanceTimersByTime(1);
-      await Promise.all(scheduledTasks);
-      expect(telegramMethodRequests("deleteMessage")[0]?.body).toMatchObject({
-        chat_id: -1001,
-        message_id: 1,
-      });
-    } finally {
-      jest.useRealTimers();
-    }
   });
 
   test("shows current rules with /rules", async () => {
@@ -142,9 +78,10 @@ describe("community bot", () => {
       parse_mode: "HTML",
     });
     expect(text).toContain("<blockquote expandable>");
+    expect(fetchMock.requests[0]?.body).not.toHaveProperty("ephemeral_message_parameters");
   });
 
-  test("deletes a text message with a forbidden URL", async () => {
+  test("deletes a forbidden URL and warns only the author", async () => {
     const repository = new InMemoryCommunityBotRepository();
     const bot = createCommunityBot(createTestEnv(), {
       repository,
@@ -167,7 +104,8 @@ describe("community bot", () => {
     });
     expect(telegramMethodRequests("sendMessage").at(-1)?.body).toMatchObject({
       chat_id: -1001,
-      text: `@kirill, ${LINK_MODERATION_MESSAGE}`,
+      ephemeral_message_parameters: { receiver_user_id: 10 },
+      disable_notification: true,
     });
   });
 
@@ -209,6 +147,9 @@ describe("community bot", () => {
 
     expect(deleteAttempts).toBe(1);
     expect(warningAttempts).toBe(2);
+    expect(telegramMethodRequests("sendMessage")[0]?.body).toMatchObject({
+      ephemeral_message_parameters: { receiver_user_id: 10 },
+    });
     expect(repository.processedUpdates.has(update.update_id)).toBe(true);
   });
 
@@ -392,9 +333,7 @@ describe("community bot", () => {
 
     expect(repository.messages.size).toBe(0);
     expect(telegramMethodRequests("deleteMessage")).toHaveLength(1);
-    expect(telegramMethodRequests("sendMessage").at(-1)?.body).toMatchObject({
-      text: expect.stringContaining(LINK_MODERATION_MESSAGE),
-    });
+    expect(telegramMethodRequests("sendMessage")).toHaveLength(0);
   });
 
   test("deletes forbidden links from bot inline keyboard buttons", async () => {
@@ -417,6 +356,7 @@ describe("community bot", () => {
       chat_id: -1001,
       message_id: 300,
     });
+    expect(telegramMethodRequests("sendMessage")).toHaveLength(0);
   });
 
   test("moderates new and edited channel posts", async () => {
@@ -458,6 +398,7 @@ describe("community bot", () => {
       expect.objectContaining({ message_id: 331 }),
       expect.objectContaining({ message_id: 332 }),
     ]);
+    expect(telegramMethodRequests("sendMessage")).toHaveLength(0);
   });
 
   test("deletes a hidden text_link even when the visible text has no URL", async () => {
@@ -665,9 +606,7 @@ describe("community bot", () => {
 
     expect(repository.messages.size).toBe(0);
     expect(telegramMethodRequests("deleteMessage")).toHaveLength(1);
-    expect(telegramMethodRequests("sendMessage").at(-1)?.body).toMatchObject({
-      text: expect.stringContaining(LINK_MODERATION_MESSAGE),
-    });
+    expect(telegramMethodRequests("sendMessage")).toHaveLength(0);
   });
 
   test("deletes a message with a deceptive GitHub-looking host", async () => {
@@ -739,55 +678,6 @@ describe("community bot", () => {
     });
   });
 
-  test("does not queue private thanks announcements for deletion", async () => {
-    const repository = new InMemoryCommunityBotRepository();
-    const queueMock = createQueueMock<VibeNotificationDeleteJob>();
-    const bot = createCommunityBot(
-      createTestEnv("-1001", {
-        VIBE_NOTIFICATION_DELETE_QUEUE: queueMock.queue,
-      }),
-      {
-        repository,
-        apiFetch: fetchMock.fetch,
-      },
-    );
-
-    await bot.handleUpdate(questionMessageUpdate());
-    await bot.handleUpdate(thanksReplyUpdate());
-
-    expect(queueMock.messages).toEqual([]);
-  });
-
-  test("does not schedule private thanks announcements for background deletion", async () => {
-    const repository = new InMemoryCommunityBotRepository();
-    const queueMock = createQueueMock<VibeNotificationDeleteJob>();
-    const scheduledTasks: Array<Promise<void>> = [];
-    const bot = createCommunityBot(
-      createTestEnv("-1001", {
-        VIBE_NOTIFICATION_DELETE_QUEUE: queueMock.queue,
-      }),
-      {
-        repository,
-        apiFetch: fetchMock.fetch,
-        notificationDelete: {
-          apiFetch: fetchMock.fetch,
-          delayMs: 0,
-          scheduleTask: (task) => scheduledTasks.push(task),
-        },
-      },
-    );
-
-    await bot.handleUpdate(questionMessageUpdate());
-    await bot.handleUpdate(thanksReplyUpdate());
-
-    expect(scheduledTasks).toHaveLength(0);
-    expect(queueMock.messages).toEqual([]);
-
-    await Promise.all(scheduledTasks);
-
-    expect(telegramMethodRequests("deleteMessage")).toHaveLength(0);
-  });
-
   test("ignores self-thanks", async () => {
     const repository = new InMemoryCommunityBotRepository();
     const bot = createCommunityBot(createTestEnv(), {
@@ -821,13 +711,11 @@ describe("community bot", () => {
     expect(await repository.getVibeScore("-1001", "10")).toBe(0);
   });
 
-  test("sends positive reaction announcements privately without deletion", async () => {
+  test("sends positive reaction announcements privately", async () => {
     const repository = new InMemoryCommunityBotRepository();
-    const queueMock = createQueueMock<VibeNotificationDeleteJob>();
     const bot = createCommunityBot(
       createTestEnv("-1001", {
         ANNOUNCE_REACTIONS: "true",
-        VIBE_NOTIFICATION_DELETE_QUEUE: queueMock.queue,
       }),
       {
         repository,
@@ -844,7 +732,6 @@ describe("community bot", () => {
       ephemeral_message_parameters: { receiver_user_id: 10 },
       reply_parameters: { message_id: 100 },
     });
-    expect(queueMock.messages).toEqual([]);
   });
 
   test("awards reaction vibe from actor chat", async () => {
@@ -886,19 +773,15 @@ describe("community bot", () => {
     expect(await repository.getVibeScore("-1001", "10")).toBe(1);
   });
 
-  test("sends aggregate positive announcements privately without cleanup", async () => {
+  test("sends aggregate positive announcements privately", async () => {
     const repository = new InMemoryCommunityBotRepository();
-    const queueMock = createQueueMock<VibeNotificationDeleteJob>();
-    const scheduledTasks: Array<Promise<void>> = [];
     const bot = createCommunityBot(
       createTestEnv("-1001", {
         ANNOUNCE_REACTIONS: "true",
-        VIBE_NOTIFICATION_DELETE_QUEUE: queueMock.queue,
       }),
       {
         repository,
         apiFetch: fetchMock.fetch,
-        notificationDelete: { scheduleTask: task => scheduledTasks.push(task) },
       },
     );
 
@@ -914,8 +797,6 @@ describe("community bot", () => {
       ephemeral_message_parameters: { receiver_user_id: 10 },
       reply_parameters: { message_id: 100 },
     });
-    expect(queueMock.messages).toEqual([]);
-    expect(scheduledTasks).toHaveLength(0);
   });
 
   test.each(["api", "transport"] as const)(
@@ -1018,11 +899,9 @@ describe("community bot", () => {
 
   test("keeps the poop reaction charge after removal", async () => {
     const repository = new InMemoryCommunityBotRepository();
-    const queueMock = createQueueMock<VibeNotificationDeleteJob>();
     const bot = createCommunityBot(
       createTestEnv("-1001", {
         ANNOUNCE_REACTIONS: "true",
-        VIBE_NOTIFICATION_DELETE_QUEUE: queueMock.queue,
       }),
       {
         repository,
@@ -1040,7 +919,6 @@ describe("community bot", () => {
       ephemeral_message_parameters: { receiver_user_id: 10 },
       reply_parameters: { message_id: 100 },
     });
-    expect(queueMock.messages).toEqual([]);
 
     await bot.handleUpdate(reactionUpdate(4, [emojiReaction("💩")], []));
 
@@ -1837,11 +1715,8 @@ describe("community bot", () => {
 
   test("deletes and subtracts vibe for configured profanity words", async () => {
     const repository = new InMemoryCommunityBotRepository();
-    const queueMock = createQueueMock<VibeNotificationDeleteJob>();
     const bot = createCommunityBot(
-      createTestEnv("-1001", {
-        VIBE_NOTIFICATION_DELETE_QUEUE: queueMock.queue,
-      }),
+      createTestEnv(),
       {
         repository,
         apiFetch: fetchMock.fetch,
@@ -1880,7 +1755,6 @@ describe("community bot", () => {
       ephemeral_message_parameters: { receiver_user_id: 10 },
     });
     expect(telegramMethodRequests("sendMessage").at(-1)?.body).not.toHaveProperty("reply_parameters");
-    expect(queueMock.messages).toEqual([]);
   });
 
   test("deletes an edited message with configured profanity words", async () => {
@@ -2330,6 +2204,7 @@ describe("community bot", () => {
     expect(fetchMock.requests[0]?.body).toMatchObject({
       text: "chat id: -1001",
     });
+    expect(fetchMock.requests[0]?.body).not.toHaveProperty("ephemeral_message_parameters");
   });
 
   test("shows vibe score and top", async () => {
@@ -2350,6 +2225,9 @@ describe("community bot", () => {
     expect(fetchMock.requests.at(-1)?.body).toMatchObject({
       text: expect.stringContaining("1. Кирилл — 1 вайба"),
     });
+    for (const request of fetchMock.requests.slice(-2)) {
+      expect(request.body).not.toHaveProperty("ephemeral_message_parameters");
+    }
   });
 });
 

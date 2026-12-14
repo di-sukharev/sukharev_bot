@@ -23,7 +23,6 @@ export function createTestEnv(
     DB: D1Database;
     MONITORED_CHANNEL_IDS: string;
     CHANNEL_OPERATOR_USER_ID: string;
-    VIBE_NOTIFICATION_DELETE_QUEUE: Queue<unknown>;
     CHANNEL_JOIN_QUEUE: Queue<ChannelJoinQueueJob> | undefined;
     CHANNEL_PROFILE_QUEUE: Queue<ChannelProfileJob>;
   }> = {},

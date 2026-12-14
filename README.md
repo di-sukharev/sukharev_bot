@@ -2,8 +2,8 @@
 
 Telegram community bot for moderation and a lightweight reputation score called
 “vibe”. It runs as a Cloudflare Worker, receives Telegram updates through a
-webhook, stores state in Cloudflare D1, and uses a Cloudflare Queue as a fallback
-for delayed notification cleanup.
+webhook, stores state in Cloudflare D1, and uses Cloudflare Queues to process
+joins and check profiles.
 
 The project is distributed under the [Apache License 2.0](LICENSE).
 
@@ -52,17 +52,22 @@ All active negative reactions still count toward message deletion, including
 reactions that did not deduct vibe. Anonymous aggregate reaction counts have
 no actor identity and retain their existing scoring and announcement behavior.
 
-Automatic vibe notifications for thanks, reactions (including anonymous
-aggregate counts), and profanity penalties are sent silently as
+Only replies to `/chatid`, `/rules`, `/vibe`, and `/vibe_top` are public in the group.
+The bot sends all other group messages as silent
 [ephemeral messages](https://core.telegram.org/bots/api#ephemeral-messages-and-commands).
-Only the recipient and the bot can see them inside the group. They are not
-queued for deletion. Telegram may discard them while the recipient is offline,
-and clients may remove them over time or after restarting. Scores remain in D1.
-Notification failures are logged without publishing a public fallback and do not
+Only the recipient and the bot can see them inside the group.
+
+- New members receive a welcome with the rules.
+- Authors receive warnings about forbidden links. If Telegram identifies only
+  a chat or a bot as the sender, the bot deletes the message without a warning.
+- Authors receive vibe updates for thanks, reactions (including anonymous
+  counts), and profanity penalties.
+
+The bot never retries a private message as a public one. Telegram may discard
+messages while the recipient is offline. Clients may remove them over time or
+after restarting. Scores remain in D1. A failed vibe notification does not
 interrupt message deletion or low-vibe bans. `disable_notification` prevents
-sound; it does not guarantee that the client shows no notification.
-Command replies and link moderation warnings retain their existing visibility.
-Welcome messages remain public and are deleted after 15 seconds.
+sound, but the client may still show a notification.
 
 ## Requirements
 
@@ -140,7 +145,6 @@ two channel queues:
 
 ```bash
 bunx wrangler d1 create sukharev-community-bot
-bunx wrangler queues create sukharev-community-bot-vibe-notification-deletes
 bunx wrangler queues create sukharev-community-bot-channel-joins
 bunx wrangler queues create sukharev-community-bot-channel-profiles
 ```
@@ -168,7 +172,7 @@ Add the bot to the group as an administrator. Reading messages, member updates,
 and reactions is required for normal operation. Link and profanity moderation
 requires `can_delete_messages`; automatic low-vibe bans require
 `can_restrict_members`.
-Administrator status also allows the bot to send ephemeral vibe notifications
+Administrator status also allows the bot to send ephemeral messages
 directly to any non-bot member without a callback or prior private conversation.
 
 After deployment, use `/chatid` to discover the target chat ID. Add it to
@@ -197,7 +201,7 @@ join flood does not hold up the community chat on the shared single-connection
 webhook. A new member of a community chat, also a restricted one, goes into the
 same queue, and the other community features stay as they are. The chat skips
 the welcome of a member that the rules ban at once. A member that waits for a
-profile check gets the welcome, which the bot deletes after 15 seconds anyway.
+profile check receives a private welcome.
 The join queue consumer stores the joins, bans, checks profiles, and alerts. It
 handles one batch at a time and makes Telegram calls one by one, so bans stay
 within the Telegram rate limit. On a rate limit of up to 60 seconds,

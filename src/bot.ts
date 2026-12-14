@@ -43,22 +43,15 @@ import {
   parseUsernameSet,
   PROFANITY_WORDS,
 } from "./vibe";
-import {
-  scheduleVibeNotificationDelete,
-  type VibeNotificationDeleteOptions,
-  WELCOME_MESSAGE_DELETE_DELAY_SECONDS,
-} from "./vibe-notification-delete";
 
 export type CommunityBotContext = Context & {
   config: RuntimeConfig;
-  notificationDelete: VibeNotificationDeleteOptions;
   repository: CommunityBotRepository;
 };
 
 export type CommunityBotOptions = {
   repository?: CommunityBotRepository;
   apiFetch?: typeof fetch;
-  notificationDelete?: VibeNotificationDeleteOptions;
   profanityWords?: readonly string[];
 };
 
@@ -89,17 +82,10 @@ export function createCommunityBot(
     botInfo,
     options.profanityWords ?? PROFANITY_WORDS,
   );
-  const notificationDelete: VibeNotificationDeleteOptions = {
-    apiFetch: options.notificationDelete?.apiFetch ?? options.apiFetch,
-    delayMs: options.notificationDelete?.delayMs,
-    delaySeconds: options.notificationDelete?.delaySeconds,
-    scheduleTask: options.notificationDelete?.scheduleTask,
-  };
 
   bot.use(async (ctx, next) => {
     ctx.repository = repository;
     ctx.config = config;
-    ctx.notificationDelete = notificationDelete;
     await next();
   });
 
@@ -247,24 +233,10 @@ export function createCommunityBot(
     }
 
     const welcome = buildWelcomeMessage(profile.displayName);
-    const sentMessage = await ctx.api.sendMessage(
-      chatMemberUpdate.chat.id,
-      welcome.text,
-      {
-        parse_mode: welcome.parseMode,
-      },
-    );
-    await scheduleVibeNotificationDelete(
-      env,
-      {
-        chatId: chatMemberUpdate.chat.id,
-        messageId: sentMessage.message_id,
-      },
-      {
-        ...ctx.notificationDelete,
-        delaySeconds: WELCOME_MESSAGE_DELETE_DELAY_SECONDS,
-      },
-    );
+    await ctx.api.sendMessage(chatMemberUpdate.chat.id, welcome.text, {
+      ...privateMessageOptions(user.id),
+      parse_mode: welcome.parseMode,
+    });
   });
 
   bot.on("message_reaction", async (ctx) => {
@@ -896,6 +868,14 @@ function formatNegativeVibeDelta(delta: number, currentScore: number | null): st
   return `минус ${amount} ${vibeWord}${formatVibeScoreParenthetical(currentScore)}`;
 }
 
+// grammY forwards these Bot API fields even though its installed types predate them.
+function privateMessageOptions(userId: number) {
+  return {
+    ephemeral_message_parameters: { receiver_user_id: userId },
+    disable_notification: true,
+  };
+}
+
 async function sendVibeNotification(
   ctx: CommunityBotContext,
   chatId: number | string,
@@ -903,11 +883,8 @@ async function sendVibeNotification(
   text: string,
   replyMessageId?: number,
 ): Promise<void> {
-  // grammY's installed types predate ephemeral_message_parameters (Bot API 10.3).
-  // Its client serializes these fields without requiring a dependency update.
   const options = {
-    ephemeral_message_parameters: { receiver_user_id: Number(recipient.id) },
-    disable_notification: true,
+    ...privateMessageOptions(Number(recipient.id)),
     ...(replyMessageId === undefined
       ? {}
       : { reply_parameters: { message_id: replyMessageId } }),
@@ -1120,22 +1097,13 @@ async function hasEnoughVibeForLinks(
   message: Message,
   ctx: CommunityBotContext,
 ): Promise<boolean> {
-  const user = getVibeQualifiedLinkAuthor(message);
+  const user = getModeratableUserAuthor(message);
   if (!user) {
     return false;
   }
 
   const score = await ctx.repository.getVibeScore(String(message.chat.id), String(user.id));
   return score >= LINK_PERMISSION_VIBE_THRESHOLD;
-}
-
-function getVibeQualifiedLinkAuthor(message: Message): User | null {
-  if ("sender_chat" in message && message.sender_chat) {
-    return null;
-  }
-
-  const user = message.from;
-  return user && !user.is_bot ? user : null;
 }
 
 async function deleteDisallowedLinkMessage(
@@ -1156,22 +1124,28 @@ async function deleteDisallowedLinkMessage(
       await deleteModeratedMessage(ctx, message.chat.id, message.message_id);
     },
   );
-  await sendModerationWarning(
+  const author = getModeratableUserAuthor(message);
+  if (!author) {
+    return;
+  }
+
+  await runModerationAction(
     ctx,
     {
       idempotencyKey: `send_warning:link:${chatId}:${message.message_id}`,
       chatId,
       action: "send_warning",
-      targetUserId: message.from ? String(message.from.id) : null,
+      targetUserId: String(author.id),
       targetMessageId: message.message_id,
     },
-    message.chat.id,
-    buildLinkModerationWarning(message),
+    async () => {
+      await ctx.api.sendMessage(
+        message.chat.id,
+        buildUserAddressedModerationWarning(author, LINK_MODERATION_MESSAGE),
+        privateMessageOptions(author.id),
+      );
+    },
   );
-}
-
-function buildLinkModerationWarning(message: Message): string {
-  return buildUserAddressedModerationWarning(message.from, LINK_MODERATION_MESSAGE);
 }
 
 function buildUserAddressedModerationWarning(
@@ -1217,17 +1191,6 @@ async function runModerationAction(
 
   await ctx.repository.completeModerationAction(reservation);
   return true;
-}
-
-async function sendModerationWarning(
-  ctx: CommunityBotContext,
-  input: Parameters<CommunityBotRepository["reserveModerationAction"]>[0],
-  chatId: number | string,
-  text: string,
-): Promise<void> {
-  await runModerationAction(ctx, input, async () => {
-    await ctx.api.sendMessage(chatId, text);
-  });
 }
 
 async function deleteModeratedMessage(

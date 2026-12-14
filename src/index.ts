@@ -13,7 +13,6 @@ export default {
   async fetch(
     request: Request,
     env: WorkerEnv,
-    ctx?: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
 
@@ -41,13 +40,7 @@ export default {
       return new Response("Unauthorized", { status: 401 });
     }
 
-    const bot = createCommunityBot(env, {
-      notificationDelete: ctx
-        ? {
-            scheduleTask: (task) => ctx.waitUntil(task),
-          }
-        : undefined,
-    });
+    const bot = createCommunityBot(env);
     return webhookCallback(bot, "cloudflare-mod")(request);
   },
 
